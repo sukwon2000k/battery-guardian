@@ -18,12 +18,13 @@ class ProtectionEvaluatorTest {
         assertFalse(ProtectionEvaluator.evaluate(on, at("2026-11-06T07:00"), 10, false).shouldProtect)
         assertFalse(ProtectionEvaluator.evaluate(on, at("2026-11-06T23:59"), 10, false).shouldProtect)
     }
-    @Test fun midnightSharesSameNight() {
+    @Test fun midnightSharesWindowButDailyLimitUsesCalendarDate() {
         val s = on.copy(startMinute = 1380)
         val first = ProtectionEvaluator.evaluate(s, at("2026-11-06T23:00"), 10, false)
         val after = ProtectionEvaluator.evaluate(s, at("2026-11-07T02:00"), 10, false)
         assertEquals(first.window, after.window)
-        assertFalse(ProtectionEvaluator.evaluate(s.copy(lastWindow = first.window), at("2026-11-07T02:00"), 10, false).shouldProtect)
+        assertTrue(ProtectionEvaluator.evaluate(s.copy(lastWindow = first.window), at("2026-11-07T02:00"), 10, false).shouldProtect)
+        assertFalse(ProtectionEvaluator.evaluate(s.copy(lastWindow = "2026-11-07"), at("2026-11-07T02:00"), 10, false).shouldProtect)
         assertTrue(ProtectionEvaluator.evaluate(s.copy(lastWindow = first.window), at("2026-11-07T23:00"), 10, false).shouldProtect)
     }
     @Test fun offChargingUnknownBatteryAndEqualTimesDoNotExecute() {

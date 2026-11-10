@@ -1,6 +1,5 @@
 package com.sukwon.batteryguardian
 
-import android.app.TimePickerDialog
 import android.content.*
 import android.os.BatteryManager
 import android.os.Build
@@ -29,6 +28,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** 단일 화면의 시작점. 실제 자동 감시는 접근성 서비스에 맡긴다. */
@@ -42,7 +43,10 @@ class MainActivity : ComponentActivity() {
 }
 
 /** 자정부터의 분 단위 시각을 읽기 쉬운 24시간제로 표시한다. */
-private fun timeLabel(minute: Int) = String.format(Locale.KOREA, "%02d:%02d", minute / 60, minute % 60)
+private fun timeLabel(minute: Int): String {
+    val hour = minute / 60
+    return String.format(Locale.KOREA, "%s %d:%02d", if (hour < 12) "오전" else "오후", if (hour % 12 == 0) 12 else hour % 12, minute % 60)
+}
 
 /** 설정·권한·시험 도구를 제공한다. 조작한 설정만 저장해 서비스 상태를 덮어쓰지 않는다. */
 @Composable
@@ -54,6 +58,9 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
     val scope = rememberCoroutineScope()
     val connected by GuardianRuntime.connected.collectAsState()
     val mediaConnected by GuardianRuntime.mediaConnected.collectAsState()
+    val evaluation by GuardianRuntime.evaluation.collectAsState()
+    val diagnostics by GuardianRuntime.diagnostics.collectAsState()
+    val monitoring by GuardianRuntime.monitoring.collectAsState()
     var mediaGranted by remember { mutableStateOf(hasMediaAccess(activity)) }
     var battery by remember { mutableIntStateOf(-1) }
     var plugged by remember { mutableStateOf(false) }
@@ -63,6 +70,7 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
     var permissionDetail by remember { mutableStateOf("") }
     var showTests by remember { mutableStateOf(false) }
     var confirmTest by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
     var transientMessage by remember { mutableStateOf("") }
 
@@ -87,6 +95,7 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 mediaGranted = hasMediaAccess(activity)
+                requestMediaReconnect(activity)
                 now = LocalDateTime.now()
             }
             // 다른 화면으로 이동하면 수동 테스트의 예약을 취소한다.
@@ -95,6 +104,7 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
         activity.lifecycle.addObserver(observer)
         onDispose { activity.unregisterReceiver(receiver); activity.lifecycle.removeObserver(observer) }
     }
+    LaunchedEffect(Unit) { requestMediaReconnect(activity) }
     LaunchedEffect(countdown) {
         if (countdown > 0) {
             delay(1000)
@@ -107,9 +117,15 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
             } else countdown--
         }
     }
-    val ready = connected && mediaGranted && mediaConnected
+    val ready = connected && (!s.pauseMedia || (mediaGranted && mediaConnected))
     val decision = ProtectionEvaluator.evaluate(s, now, battery, plugged)
-    val status = if (s.enabled && !ready) "권한 연결 필요 · 자동 보호 준비 안 됨" else decision.message
+    val status = when {
+        !s.enabled -> decision.message
+        !connected -> "접근성 서비스 연결 필요 · 권한 안내를 확인해주세요"
+        s.pauseMedia && !mediaGranted -> "알림 접근 권한 필요 · 권한 안내를 확인해주세요"
+        s.pauseMedia && !mediaConnected -> "미디어 서비스 연결 대기 · 권한 안내에서 다시 확인해주세요"
+        else -> evaluation
+    }
     val background = if (s.enabled) Color(0xFF232B35) else Color(0xFFF7F3EA)
     val foreground = if (s.enabled) Color(0xFFF5F0E5) else Color(0xFF343A34)
     val accent = if (s.enabled) Color(0xFFA8BFA6) else Color(0xFF70866F)
@@ -129,7 +145,8 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
                     if (s.enabled) "편안히 잠든 양" else "앉아서 쉬는 양", Modifier.size(218.dp))
                 Text(if (s.enabled) "오늘 밤도 내가 지켜줄게" else "지금은 쉬고 있어요",
                     fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                Text("미디어 일시정지 · 홈 이동 · 화면 잠금", fontSize = 13.sp,
+                Text(listOfNotNull(if (s.pauseMedia) "미디어 일시정지" else null,
+                    if (s.goHome) "홈 이동" else null, if (s.lockScreen) "화면 잠금" else null).joinToString(" · "), fontSize = 13.sp,
                     modifier = Modifier.padding(top = 10.dp, bottom = 24.dp))
                 Row(Modifier.fillMaxWidth().background(panel, RoundedCornerShape(24.dp)).padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -146,8 +163,8 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("몇 시부터 지켜줄까?", fontSize = 16.sp)
-                        Text("매일 ${timeLabel(s.startMinute)} — ${timeLabel(s.endMinute)}",
-                            fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (s.allDay) "24시간 항상 보호" else "${timeLabel(s.startMinute)} — ${timeLabel(s.endMinute)}",
+                            fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                     }
                     TextButton(onClick = { showTime = true }) { Text("변경") }
                 }
@@ -159,31 +176,55 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
                             label = { Text("$value%", fontSize = 16.sp) }, modifier = Modifier.weight(1f))
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+                Text("얼마나 자주 지켜줄까?", Modifier.fillMaxWidth(), fontSize = 16.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!s.repeatAllowed, { scope.launch { repository.setRepeatAllowed(false) } }, label = { Text("하루 한 번") })
+                    FilterChip(s.repeatAllowed, { scope.launch { repository.setRepeatAllowed(true) } }, label = { Text("필요할 때마다") })
+                }
+                Text(if (s.repeatAllowed) "다시 앱 사용/재생 시 재작동 · 최소 60초 간격" else "기기 날짜 기준, 완료 후 그날은 쉬어요", fontSize = 12.sp)
+                Spacer(Modifier.height(16.dp))
+                Text("어디까지 멈출까?", Modifier.fillMaxWidth(), fontSize = 16.sp)
+                val actionCount = listOf(s.pauseMedia, s.goHome, s.lockScreen).count { it }
+                ActionCheck("미디어 일시정지", s.pauseMedia, !s.pauseMedia || actionCount > 1) { value ->
+                    scope.launch { repository.setAction(ProtectionAction.MEDIA, value) }
+                }
+                ActionCheck("홈 화면으로 이동", s.goHome, !s.goHome || actionCount > 1) { value ->
+                    scope.launch { repository.setAction(ProtectionAction.HOME, value) }
+                }
+                ActionCheck("화면 잠금", s.lockScreen, !s.lockScreen || actionCount > 1) { value ->
+                    scope.launch { repository.setAction(ProtectionAction.LOCK, value) }
+                }
+                Text("한 개 이상 선택해요. 홈 이동만으로 모든 백그라운드 재생이 멈추지는 않아요.", fontSize = 12.sp)
                 Spacer(Modifier.height(18.dp))
                 Text(status, fontSize = 15.sp, color = accent)
                 Text("현재 ${if (battery < 0) "확인 중" else "$battery%"}${if (plugged) " · 충전 연결" else ""}",
                     fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                Text("기기 시각 ${now.format(DateTimeFormatter.ofPattern("MM/dd HH:mm"))} · ${ZoneId.systemDefault()}",
+                    fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 if (s.enabled && !ready) TextButton(onClick = { showPermissions = true }) { Text("보호 권한 연결하기") }
                 Spacer(Modifier.height(24.dp))
                 Text(s.lastResult, fontSize = 13.sp, modifier = Modifier.fillMaxWidth())
+                Text("통화·알람·권한 보류 시 짧은 진동 1회 · 같은 상황에서는 반복하지 않아요", fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp))
                 if (transientMessage.isNotBlank()) Text(transientMessage, fontSize = 13.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     TextButton(onClick = { showPermissions = true }) { Text("권한 안내") }
                     TextButton(onClick = { showTests = true }) { Text("테스트") }
                 }
-                Text("한 보호 시간대에 한 번 실행해요. 게임에 따라 백그라운드 동작이 남을 수 있어요.", fontSize = 12.sp)
+                Text("선택한 보호 동작만 실행해요. 게임에 따라 백그라운드 동작이 남을 수 있어요.", fontSize = 12.sp)
             }
-            if (showTime) TimeSettingsDialog(activity, s, { showTime = false }, { start, end ->
-                scope.launch { repository.setTime(start, end) }; showTime = false
+            if (showTime) TimeSettingsDialog(s, { showTime = false }, { allDay, start, end ->
+                scope.launch { repository.setSchedule(allDay, start, end) }; showTime = false
             })
             if (showPermissions) AlertDialog(onDismissRequest = { showPermissions = false },
                 title = { Text("잠든 사이 지키려면") }, text = {
                     Column {
-                        Text("설정한 조건에 따라 지원 미디어를 일시정지하고 홈 화면으로 이동한 뒤 잠급니다. 다른 앱을 강제 종료하지 않습니다.")
+                        Text("설정한 조건에서 체크한 동작만 실행합니다. 다른 앱을 강제 종료하지 않습니다.")
                         Spacer(Modifier.height(16.dp))
                         Text("접근성: ${if (connected) "연결됨" else "연결 필요"}")
                         TextButton(onClick = { permissionDetail = "accessibility" }) { Text("접근성 사용 안내") }
-                        Text("미디어 접근: ${if (mediaGranted && mediaConnected) "연결됨" else "연결 필요"}")
+                        Text("미디어 접근: ${if (!s.pauseMedia) "선택 동작에 필요 없음" else if (mediaGranted && mediaConnected) "연결됨" else "연결 필요"}")
                         TextButton(onClick = { permissionDetail = "media" }) { Text("알림 접근 사용 안내") }
                         Text("알람 음량·설정은 바꾸지 않습니다. 자동 절전 모드 전환은 포함되지 않습니다.", fontSize = 13.sp)
                     }
@@ -201,54 +242,121 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
                         .onFailure { transientMessage = "설정 화면을 열지 못했어요. 휴대폰 설정에서 권한을 열어주세요." }
                 }) { Text("동의하고 설정 열기") } },
                 dismissButton = { TextButton(onClick = { permissionDetail = "" }) { Text("취소") } })
-            if (showTests) TestDialog(s, { showTests = false }, { showTests = false; confirmTest = true })
+            if (showTests) TestDialog(s, diagnostics + "\n접근성 $connected / 알림 허용 $mediaGranted / 미디어 연결 $mediaConnected / 상세 감시 $monitoring\n$evaluation",
+                { showTests = false }, { showTests = false; confirmTest = true },
+                { showTests = false; confirmReset = true }, {
+                    showTests = false
+                    transientMessage = runCatching {
+                        if (vibrateDeferral(activity)) "진동을 요청했어요 · 실제 진동은 휴대폰 설정에 따라 달라요"
+                        else "진동 장치를 사용할 수 없어요"
+                    }.getOrElse { "진동 요청 실패 · ${it.javaClass.simpleName}" }
+                })
+            if (confirmReset) AlertDialog(onDismissRequest = { confirmReset = false },
+                title = { Text("자동 보호 재시험 준비") },
+                text = { Text("자동 보호를 끄고 완료·실패 시도 이력만 지웁니다. 시간·잔량·권한은 유지합니다. 배터리를 100%로 돌리고 조건을 확인한 뒤 자동 보호를 직접 켜주세요.") },
+                confirmButton = { TextButton(onClick = {
+                    confirmReset = false
+                    scope.launch {
+                        val service = GuardianRuntime.service
+                        if (service != null) service.resetForRetest() else repository.resetForRetest()
+                        transientMessage = "재시험 준비 완료 · 자동 보호는 꺼져 있어요"
+                    }
+                }) { Text("보호 끄고 이력 초기화") } },
+                dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("취소") } })
             if (confirmTest) AlertDialog(onDismissRequest = { confirmTest = false },
                 title = { Text("실제 보호 동작 테스트") },
-                text = { Text("현재 시간·잔량·충전·자동 보호 ON/OFF 조건을 무시하고, 5초 후 미디어 일시정지·홈 이동·잠금을 요청합니다. 권한 연결과 통화·알람 회피 조건은 유지합니다. 화면을 떠나면 취소됩니다.${if (!ready) "\n먼저 권한을 연결해주세요." else ""}") },
+                text = { Text("현재 시간·잔량·충전·자동 보호 ON/OFF 조건을 무시하고, 5초 후 메인 화면에서 체크한 보호 동작만 실행합니다. 권한 연결과 통화·알람 회피 조건은 유지합니다. 화면을 떠나면 취소됩니다.${if (!ready) "\n먼저 권한을 연결해주세요." else ""}") },
                 confirmButton = { TextButton(enabled = ready, onClick = { confirmTest = false; countdown = 5 }) { Text("5초 후 실행") } },
                 dismissButton = { TextButton(onClick = { confirmTest = false }) { Text("취소") } })
             if (countdown > 0) AlertDialog(onDismissRequest = { countdown = 0 },
-                title = { Text("${countdown}초 후 실제 보호 실행") }, text = { Text("이 테스트는 휴대폰 화면을 잠급니다.") },
+                title = { Text("${countdown}초 후 실제 보호 실행") }, text = { Text("이 테스트는 체크한 보호 동작을 실제 실행합니다.") },
                 confirmButton = { TextButton(onClick = { countdown = 0 }) { Text("테스트 취소") } })
         }
     }
 }
 
-/** 프리셋과 직접 지정으로 시간을 선택한다. 동일한 시작·종료는 저장할 수 없다. */
+/** 복수 보호 동작을 체크한다. 마지막 동작은 해제하지 못하게 하여 무동작 ON 상태를 막는다. */
 @Composable
-private fun TimeSettingsDialog(context: Context, s: GuardianSettings, onDismiss: () -> Unit, onSave: (Int, Int) -> Unit) {
+private fun ActionCheck(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, onChange, enabled = enabled)
+        Text(label, fontSize = 15.sp)
+    }
+}
+
+/** 알람처럼 오전/오후와 숫자를 고른다. 원형 시계판을 사용하지 않으며 저장 전까지는 미리보기다. */
+@Composable
+private fun TimeSettingsDialog(s: GuardianSettings, onDismiss: () -> Unit, onSave: (Boolean, Int, Int) -> Unit) {
+    var allDay by remember { mutableStateOf(s.allDay) }
     var start by remember { mutableIntStateOf(s.startMinute) }
     var end by remember { mutableIntStateOf(s.endMinute) }
-    fun pick(value: Int, update: (Int) -> Unit) {
-        TimePickerDialog(context, { _, h, m -> update(h * 60 + m) }, value / 60, value % 60, true).show()
-    }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("매일 보호할 시간") }, text = {
-        Column {
-            listOf(0 to 420, 1380 to 420, 60 to 360).forEach { (a, b) ->
-                TextButton(onClick = { start = a; end = b }) { Text("${timeLabel(a)} — ${timeLabel(b)}") }
-            }
-            TextButton(onClick = { pick(start) { start = it } }) { Text("시작 ${timeLabel(start)} · 직접 지정") }
-            TextButton(onClick = { pick(end) { end = it } }) { Text("종료 ${timeLabel(end)} · 직접 지정") }
-            if (start == end) Text("시작과 종료 시간을 다르게 정해주세요")
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("언제 지켜줄까?") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            ActionCheck("24시간 항상 보호", allDay, true) { allDay = it }
+            if (!allDay) {
+                Text("오후 11시는 23시, 오전 11시는 11시예요.", fontSize = 12.sp)
+                TimeNumberRow("시작", start) { start = it }
+                TimeNumberRow("종료", end) { end = it }
+                Text("빠른 선택", modifier = Modifier.padding(top = 12.dp))
+                listOf(0 to 420, 1140 to 420, 1380 to 420).forEach { (a, b) ->
+                    TextButton(onClick = { start = a; end = b }) { Text("${timeLabel(a)} ~ ${timeLabel(b)}") }
+                }
+                if (start == end) Text("같은 시각이면 24시간 항상 보호를 선택해주세요")
+                else if (start > end) Text("종료는 다음 날 ${timeLabel(end)}예요", fontSize = 12.sp)
+            } else Text("시각과 관계없이 배터리 조건을 확인해요. 충전 중 제외 조건은 유지돼요.")
         }
-    }, confirmButton = { TextButton(enabled = start != end, onClick = { onSave(start, end) }) { Text("저장") } },
+    }, confirmButton = { TextButton(enabled = allDay || start != end, onClick = { onSave(allDay, start, end) }) { Text("저장") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } })
+}
+
+/** 한 시각을 오전/오후 단일 선택과 시·분 숫자 목록으로 편집한다. 내부 저장은 24시간 분 단위다. */
+@Composable
+private fun TimeNumberRow(label: String, minute: Int, onChange: (Int) -> Unit) {
+    val hour24 = minute / 60
+    val isPm = hour24 >= 12
+    val hour12 = if (hour24 % 12 == 0) 12 else hour24 % 12
+    fun change(pm: Boolean = isPm, hour: Int = hour12, min: Int = minute % 60) {
+        onChange(((hour % 12) + if (pm) 12 else 0) * 60 + min)
+    }
+    Text(label, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(!isPm, { change(pm = false) }, label = { Text("오전") })
+        FilterChip(isPm, { change(pm = true) }, label = { Text("오후") })
+        NumberChoice("시", hour12, (1..12).toList()) { change(hour = it) }
+        NumberChoice("분", minute % 60, (0..59).toList()) { change(min = it) }
+    }
+    Text("${timeLabel(minute)} (${String.format(Locale.KOREA, "%02d:%02d", hour24, minute % 60)})", fontSize = 12.sp)
+}
+
+/** 숫자 목록은 단일 선택이다. 오전/오후와 조합해 12시간/24시간 혼동을 줄인다. */
+@Composable
+private fun NumberChoice(label: String, value: Int, values: List<Int>, onSelect: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("$value$label ▾") }
+        DropdownMenu(expanded, { expanded = false }, modifier = Modifier.heightIn(max = 240.dp)) {
+            values.forEach { number ->
+                DropdownMenuItem(text = { Text("$number$label") }, onClick = { expanded = false; onSelect(number) })
+            }
+        }
+    }
 }
 
 /** 가상 조건을 순수 판단기에 전달한다. 실제 동작과 설정 변경은 발생하지 않는다. */
 @Composable
-private fun TestDialog(s: GuardianSettings, onDismiss: () -> Unit, onRealTest: () -> Unit) {
+private fun TestDialog(s: GuardianSettings, diagnostics: String, onDismiss: () -> Unit, onRealTest: () -> Unit, onReset: () -> Unit, onVibrationTest: () -> Unit) {
     var battery by remember { mutableIntStateOf(s.threshold) }
     var minute by remember { mutableIntStateOf(s.startMinute) }
     var plugged by remember { mutableStateOf(false) }
     var enabled by remember { mutableStateOf(true) }
     var alreadyRan by remember { mutableStateOf(false) }
     val now = LocalDateTime.now().withHour(minute / 60).withMinute(minute % 60)
-    val simulated = s.copy(enabled = enabled, lastWindow = "")
+    val simulated = s.copy(enabled = enabled, lastWindow = "", repeatArmed = true)
     val first = ProtectionEvaluator.evaluate(simulated, now, battery, plugged)
-    val result = ProtectionEvaluator.evaluate(simulated.copy(lastWindow = if (alreadyRan) first.window else ""), now, battery, plugged)
+    val result = ProtectionEvaluator.evaluate(simulated.copy(lastWindow = if (alreadyRan) now.toLocalDate().toString() else "", repeatArmed = !alreadyRan), now, battery, plugged)
     AlertDialog(onDismissRequest = onDismiss, title = { Text("가상 조건 테스트") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("현재 자동 평가 입력\n$diagnostics", fontSize = 12.sp)
             Text("실제 화면은 잠기지 않아요. 아래 값은 저장되지 않는 가상 값이에요.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("가상 보호 ON", Modifier.weight(1f)); Switch(enabled, { enabled = it })
@@ -265,10 +373,12 @@ private fun TestDialog(s: GuardianSettings, onDismiss: () -> Unit, onRealTest: (
                 Text("충전 연결", Modifier.weight(1f)); Switch(plugged, { plugged = it })
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("같은 밤 실행 이력", Modifier.weight(1f)); Switch(alreadyRan, { alreadyRan = it })
+                Text("완료 후 대기 상태", Modifier.weight(1f)); Switch(alreadyRan, { alreadyRan = it })
             }
             Text(if (result.shouldProtect) "판정: 보호 실행 대상" else "판정: ${result.message}")
+            TextButton(onClick = onVibrationTest) { Text("짧은 진동 1회 테스트") }
             TextButton(onClick = onRealTest) { Text("실제 보호 테스트로 이동") }
+            TextButton(onClick = onReset) { Text("자동 보호 재시험 준비") }
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } })
 }

@@ -4,7 +4,6 @@ import android.content.*
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,12 +54,14 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
         repository.settings.collect { value = it }
     }
     val s = saved ?: return
+    val history by repository.history.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     val connected by GuardianRuntime.connected.collectAsState()
     val mediaConnected by GuardianRuntime.mediaConnected.collectAsState()
     val evaluation by GuardianRuntime.evaluation.collectAsState()
     val diagnostics by GuardianRuntime.diagnostics.collectAsState()
     val monitoring by GuardianRuntime.monitoring.collectAsState()
+    var accessibilityGranted by remember { mutableStateOf(hasAccessibilityAccess(activity)) }
     var mediaGranted by remember { mutableStateOf(hasMediaAccess(activity)) }
     var battery by remember { mutableIntStateOf(-1) }
     var plugged by remember { mutableStateOf(false) }
@@ -68,11 +69,15 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
     var showTime by remember { mutableStateOf(false) }
     var showPermissions by remember { mutableStateOf(false) }
     var permissionDetail by remember { mutableStateOf("") }
+    var reportText by remember { mutableStateOf("") }
+    var vibrationReport by remember { mutableStateOf("") }
     var showTests by remember { mutableStateOf(false) }
     var confirmTest by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
     var transientMessage by remember { mutableStateOf("") }
+    // 앱 복귀마다 권한을 재검사한다. 안내를 닫는 것만으로는 다시 띄우지 않는다.
+    var resumeCount by remember { mutableIntStateOf(0) }
 
     DisposableEffect(activity) {
         val receiver = object : BroadcastReceiver() {
@@ -94,15 +99,24 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
         else activity.registerReceiver(receiver, filter)
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                accessibilityGranted = hasAccessibilityAccess(activity)
                 mediaGranted = hasMediaAccess(activity)
                 requestMediaReconnect(activity)
                 now = LocalDateTime.now()
+                resumeCount++
             }
             // 다른 화면으로 이동하면 수동 테스트의 예약을 취소한다.
             if (event == Lifecycle.Event.ON_STOP) countdown = 0
         }
         activity.lifecycle.addObserver(observer)
         onDispose { activity.unregisterReceiver(receiver); activity.lifecycle.removeObserver(observer) }
+    }
+    // 앱 실행·설정 복귀 시 부족한 권한을 안내한다. 이미 허용된 서비스의 연결 지연은
+    // 새 권한 요청으로 취급하지 않는다. 미디어 미선택 시 알림 접근을 요구하지 않는다.
+    LaunchedEffect(resumeCount, s.pauseMedia, accessibilityGranted, mediaGranted) {
+        val missingPermission = !accessibilityGranted || (s.pauseMedia && !mediaGranted)
+        if (missingPermission && permissionDetail.isBlank()) showPermissions = true
+        else if (!missingPermission) showPermissions = false
     }
     LaunchedEffect(Unit) { requestMediaReconnect(activity) }
     LaunchedEffect(countdown) {
@@ -112,18 +126,21 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
                 countdown = 0
                 // 카운트가 0으로 바뀌어도 보호 동작 코루틴이 취소되지 않도록 별도로 실행한다.
                 scope.launch {
-                    transientMessage = GuardianRuntime.service?.runManualTest() ?: "접근성 서비스가 연결되지 않았어요"
+                    val result = GuardianRuntime.service?.runManualTest()
+                    transientMessage = if (result == null) "접근성 서비스가 연결되지 않았어요"
+                        else "수동 테스트 결과를 최근 보호 기록에서 확인해주세요"
                 }
             } else countdown--
         }
     }
-    val ready = connected && (!s.pauseMedia || (mediaGranted && mediaConnected))
+    val ready = accessibilityGranted && connected && (!s.pauseMedia || (mediaGranted && mediaConnected))
     val decision = ProtectionEvaluator.evaluate(s, now, battery, plugged)
     val status = when {
         !s.enabled -> decision.message
-        !connected -> "접근성 서비스 연결 필요 · 권한 안내를 확인해주세요"
-        s.pauseMedia && !mediaGranted -> "알림 접근 권한 필요 · 권한 안내를 확인해주세요"
-        s.pauseMedia && !mediaConnected -> "미디어 서비스 연결 대기 · 권한 안내에서 다시 확인해주세요"
+        !accessibilityGranted -> "접근성을 연결해주세요"
+        !connected -> "접근성 허용됨 · 서비스 연결 대기"
+        s.pauseMedia && !mediaGranted -> "미디어 접근을 연결해주세요"
+        s.pauseMedia && !mediaConnected -> "미디어 접근 허용됨 · 서비스 연결 대기"
         else -> evaluation
     }
     val background = if (s.enabled) Color(0xFF232B35) else Color(0xFFF7F3EA)
@@ -141,8 +158,9 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
                 .padding(horizontal = 26.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("배터리 지킴이", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(10.dp))
-                Image(painterResource(if (s.enabled) R.drawable.sheep_sleeping else R.drawable.sheep_resting),
-                    if (s.enabled) "편안히 잠든 양" else "앉아서 쉬는 양", Modifier.size(218.dp))
+                if (s.enabled) GuardianNightMeadow()
+                else Image(painterResource(R.drawable.sheep_resting),
+                    "앉아서 쉬는 양", Modifier.size(218.dp))
                 Text(if (s.enabled) "오늘 밤도 내가 지켜줄게" else "지금은 쉬고 있어요",
                     fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 Text(listOfNotNull(if (s.pauseMedia) "미디어 일시정지" else null,
@@ -159,7 +177,17 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
                         if (enabled && !ready) showPermissions = true
                     })
                 }
-                Spacer(Modifier.height(22.dp))
+                // 긴 권한 토글 영역 대신 자동 보호 바로 아래에 상태와 진입점을 한 줄로 둔다.
+                TextButton(onClick = { showPermissions = true }) {
+                    Text(when {
+                        !accessibilityGranted || (s.pauseMedia && !mediaGranted) -> "권한 연결 필요 · 연결하기"
+                        !ready -> "권한 허용됨 · 서비스 연결 확인"
+                        else -> "보호 권한 연결됨 · 관리"
+                    }, fontSize = 13.sp)
+                }
+                Text("${if (s.allDay) "24시간" else "${timeLabel(s.startMinute)}~${timeLabel(s.endMinute)}"} · ${s.threshold}% 이하 · ${if (s.repeatAllowed) "필요할 때마다" else "하루 한 번"}",
+                    fontSize = 13.sp, color = accent)
+                Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("몇 시부터 지켜줄까?", fontSize = 16.sp)
@@ -202,55 +230,98 @@ private fun GuardianHome(activity: ComponentActivity, repository: SettingsReposi
                     fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 Text("기기 시각 ${now.format(DateTimeFormatter.ofPattern("MM/dd HH:mm"))} · ${ZoneId.systemDefault()}",
                     fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-                if (s.enabled && !ready) TextButton(onClick = { showPermissions = true }) { Text("보호 권한 연결하기") }
                 Spacer(Modifier.height(24.dp))
-                Text(s.lastResult, fontSize = 13.sp, modifier = Modifier.fillMaxWidth())
-                Text("통화·알람·권한 보류 시 짧은 진동 1회 · 같은 상황에서는 반복하지 않아요", fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 8.dp))
+                ProtectionDetails(history, s.lastResult,
+                    "$diagnostics\n$evaluation\n접근성 연결 $connected / 미디어 연결 $mediaConnected", {
+                        scope.launch { repository.clearHistory() }
+                    }, {
+                        reportText = diagnosticReport(activity, s, battery, plugged, accessibilityGranted,
+                            mediaGranted, "$diagnostics\n$evaluation\n접근성 연결 $connected / 미디어 연결 $mediaConnected", history)
+                    }, {
+                        if (!openGuardianLink(activity, GUARDIAN_PRIVACY_URL))
+                            transientMessage = "브라우저를 열지 못했어요. 문제 신고의 이메일로 문의해주세요."
+                    })
                 if (transientMessage.isNotBlank()) Text(transientMessage, fontSize = 13.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    TextButton(onClick = { showPermissions = true }) { Text("권한 안내") }
-                    TextButton(onClick = { showTests = true }) { Text("테스트") }
-                }
+                TextButton(onClick = { showTests = true }) { Text("테스트") }
                 Text("선택한 보호 동작만 실행해요. 게임에 따라 백그라운드 동작이 남을 수 있어요.", fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                // 시각적으로 작은 연락처를 화면 맨 아래에 두되 누르는 영역은 충분히 확보한다.
+                TextButton(onClick = {
+                    if (!openGuardianLink(activity, "mailto:$GUARDIAN_SUPPORT_EMAIL"))
+                        transientMessage = "메일 앱을 열지 못했어요. $GUARDIAN_SUPPORT_EMAIL 으로 문의해주세요."
+                }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("문의: $GUARDIAN_SUPPORT_EMAIL", fontSize = 12.sp, color = accent)
+                }
             }
             if (showTime) TimeSettingsDialog(s, { showTime = false }, { allDay, start, end ->
                 scope.launch { repository.setSchedule(allDay, start, end) }; showTime = false
             })
             if (showPermissions) AlertDialog(onDismissRequest = { showPermissions = false },
-                title = { Text("잠든 사이 지키려면") }, text = {
-                    Column {
-                        Text("설정한 조건에서 체크한 동작만 실행합니다. 다른 앱을 강제 종료하지 않습니다.")
-                        Spacer(Modifier.height(16.dp))
-                        Text("접근성: ${if (connected) "연결됨" else "연결 필요"}")
-                        TextButton(onClick = { permissionDetail = "accessibility" }) { Text("접근성 사용 안내") }
-                        Text("미디어 접근: ${if (!s.pauseMedia) "선택 동작에 필요 없음" else if (mediaGranted && mediaConnected) "연결됨" else "연결 필요"}")
-                        TextButton(onClick = { permissionDetail = "media" }) { Text("알림 접근 사용 안내") }
-                        Text("알람 음량·설정은 바꾸지 않습니다. 자동 절전 모드 전환은 포함되지 않습니다.", fontSize = 13.sp)
+                title = { Text(if (!accessibilityGranted || (s.pauseMedia && !mediaGranted)) "보호 기능을 연결해주세요" else "보호 권한 관리") }, text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text("접근성은 자동 감시에, 미디어 접근은 재생 일시정지에 필요해요. 아래 토글을 누르면 켜는 순서를 볼 수 있어요.")
+                        PermissionSwitchRow("접근성", accessibilityGranted,
+                            if (connected) "서비스 연결됨" else "자동 감시에 필요해요") {
+                            showPermissions = false; permissionDetail = "accessibility"
+                        }
+                        PermissionSwitchRow("미디어 접근", mediaGranted,
+                            if (!s.pauseMedia) "현재 선택한 동작에는 필요 없어요"
+                            else if (mediaConnected) "서비스 연결됨" else "미디어 일시정지에 필요해요") {
+                            showPermissions = false; permissionDetail = "media"
+                        }
                     }
                 }, confirmButton = { TextButton(onClick = { showPermissions = false }) { Text("닫기") } })
             if (permissionDetail.isNotBlank()) AlertDialog(onDismissRequest = { permissionDetail = "" },
-                title = { Text(if (permissionDetail == "accessibility") "접근성 권한 안내" else "알림 접근 권한 안내") },
-                text = { Text(if (permissionDetail == "accessibility")
-                    "홈 이동과 화면 잠금에 접근성을 사용합니다. 시계·알람 화면을 피하기 위해 현재 앱의 패키지 이름만 일시 확인합니다. 화면 내용·입력 내용은 읽거나 저장하지 않습니다. 설정에서 배터리 지킴이를 직접 켜주세요."
-                    else "지원 앱의 활성 미디어 세션에 일시정지를 요청하기 위해 알림 접근을 사용합니다. 알림 본문은 조회·저장·전송하지 않습니다. 운영체제는 광범위한 알림 접근 경고를 표시할 수 있습니다.") },
+                title = { Text(if (permissionDetail == "accessibility") "접근성 켜는 방법" else "미디어 접근 켜는 방법") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        if (permissionDetail == "accessibility") {
+                            Text("삼성 휴대폰 기준\n\n1. 아래 ‘설정 열기’를 누르세요.\n2. ‘설치된 앱’ 또는 ‘설치된 서비스’를 누르세요.\n3. ‘배터리 지킴이’를 선택하세요.\n4. ‘사용’을 켜고 시스템 안내를 확인하세요.\n5. 뒤로 가기로 앱에 돌아오세요.")
+                            Spacer(Modifier.height(12.dp))
+                            Text("자동 감시와 홈 이동·화면 잠금에 접근성을 사용해요. 통화·알람 등을 피하기 위해 현재 앱의 패키지 이름을 일시 확인해요. 화면 내용과 입력 내용은 읽거나 저장하지 않아요.", fontSize = 13.sp)
+                        } else {
+                            Text("1. 아래 ‘설정 열기’를 누르세요.\n2. 목록이 나오면 ‘배터리 지킴이’를 선택하세요.\n3. ‘알림 접근 허용’을 켜고 시스템 안내를 확인하세요.\n4. 뒤로 가기로 앱에 돌아오세요.")
+                            Spacer(Modifier.height(12.dp))
+                            Text("지원 앱의 재생을 일시정지하기 위해 알림 접근 권한을 사용해요. 알림 본문을 읽거나 저장·전송하지 않아요. 시스템에서는 광범위한 알림 접근 경고를 표시할 수 있어요.", fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text("기기마다 메뉴 이름이 다를 수 있어요. 끄려면 같은 설정에서 사용을 해제하세요. 돌아오면 실제 허용 상태를 다시 확인해요.", fontSize = 13.sp)
+                    }
+                },
                 confirmButton = { TextButton(onClick = {
-                    val action = if (permissionDetail == "accessibility") Settings.ACTION_ACCESSIBILITY_SETTINGS
-                        else Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+                    val media = permissionDetail == "media"
                     permissionDetail = ""
-                    runCatching { activity.startActivity(Intent(action)) }
-                        .onFailure { transientMessage = "설정 화면을 열지 못했어요. 휴대폰 설정에서 권한을 열어주세요." }
-                }) { Text("동의하고 설정 열기") } },
-                dismissButton = { TextButton(onClick = { permissionDetail = "" }) { Text("취소") } })
+                    if (!openPermissionSettings(activity, media))
+                        transientMessage = "설정을 열지 못했어요. 휴대폰 설정에서 권한을 확인해주세요."
+                }) { Text("설정 열기") } },
+                dismissButton = { TextButton(onClick = { permissionDetail = "" }) { Text("닫기") } })
             if (showTests) TestDialog(s, diagnostics + "\n접근성 $connected / 알림 허용 $mediaGranted / 미디어 연결 $mediaConnected / 상세 감시 $monitoring\n$evaluation",
                 { showTests = false }, { showTests = false; confirmTest = true },
                 { showTests = false; confirmReset = true }, {
                     showTests = false
-                    transientMessage = runCatching {
-                        if (vibrateDeferral(activity)) "진동을 요청했어요 · 실제 진동은 휴대폰 설정에 따라 달라요"
-                        else "진동 장치를 사용할 수 없어요"
-                    }.getOrElse { "진동 요청 실패 · ${it.javaClass.simpleName}" }
+                    val requested = runCatching { vibrateDeferral(activity, test = true) }
+                    vibrationReport = requested.fold(
+                        onSuccess = { if (it) "350ms 진동 1회 요청 · 실제 진동 여부는 확인할 수 없어요"
+                            else "진동 장치를 사용할 수 없어요" },
+                        onFailure = { "진동 요청 실패 · ${it.javaClass.simpleName}" }
+                    ) + "\n\n" + vibrationDiagnostics(activity)
                 })
+            if (reportText.isNotBlank()) ReportDialog(reportText, { reportText = "" }, {
+                if (!shareGuardianReport(activity, reportText))
+                    transientMessage = "공유 앱을 열지 못했어요. 진단 내용을 길게 눌러 복사할 수 있어요."
+            }, {
+                if (!openGuardianLink(activity, "mailto:$GUARDIAN_SUPPORT_EMAIL"))
+                    transientMessage = "메일 앱을 열지 못했어요. $GUARDIAN_SUPPORT_EMAIL 으로 문의해주세요."
+            })
+            if (vibrationReport.isNotBlank()) AlertDialog(onDismissRequest = { vibrationReport = "" },
+                title = { Text("진동 테스트 확인") }, text = {
+                    Text(vibrationReport, modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()))
+                }, confirmButton = { TextButton(onClick = {
+                    runCatching { activity.startActivity(Intent(android.provider.Settings.ACTION_SOUND_SETTINGS)) }
+                        .onFailure { transientMessage = "휴대폰 설정 → 소리 및 진동을 직접 열어주세요." }
+                }) { Text("소리·진동 설정") } },
+                dismissButton = { TextButton(onClick = { vibrationReport = "" }) { Text("닫기") } })
             if (confirmReset) AlertDialog(onDismissRequest = { confirmReset = false },
                 title = { Text("자동 보호 재시험 준비") },
                 text = { Text("자동 보호를 끄고 완료·실패 시도 이력만 지웁니다. 시간·잔량·권한은 유지합니다. 배터리를 100%로 돌리고 조건을 확인한 뒤 자동 보호를 직접 켜주세요.") },
@@ -376,7 +447,7 @@ private fun TestDialog(s: GuardianSettings, diagnostics: String, onDismiss: () -
                 Text("완료 후 대기 상태", Modifier.weight(1f)); Switch(alreadyRan, { alreadyRan = it })
             }
             Text(if (result.shouldProtect) "판정: 보호 실행 대상" else "판정: ${result.message}")
-            TextButton(onClick = onVibrationTest) { Text("짧은 진동 1회 테스트") }
+            TextButton(onClick = onVibrationTest) { Text("진동 1회 테스트 (350ms)") }
             TextButton(onClick = onRealTest) { Text("실제 보호 테스트로 이동") }
             TextButton(onClick = onReset) { Text("자동 보호 재시험 준비") }
         }

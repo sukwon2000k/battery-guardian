@@ -219,7 +219,8 @@ class ProtectionService : AccessibilityService() {
             throw e
         } catch (e: Exception) {
             Log.e("BGProtection", "protection failed", e)
-            ProtectionOutcome(false, false, true, true, "보호 예외: ${e.javaClass.simpleName}")
+            ProtectionOutcome(false, false, true, true, "보호 예외: ${e.javaClass.simpleName}",
+                mediaSelected = s.pauseMedia, homeSelected = s.goHome, lockSelected = s.lockScreen)
         }
         val deferred = outcome.deferred
         if (deferred != null) {
@@ -227,9 +228,9 @@ class ProtectionService : AccessibilityService() {
             deferAutomatic(deferred, s)
             return
         }
-        val result = "[자동 ${if (outcome.completed) "완료" else "실패/부분 실행"}] ${outcome.description}"
-        if (outcome.completed) repository.complete(result, now.toLocalDate().toString(), System.currentTimeMillis())
-        else repository.record(result)
+        val result = "[자동 ${protectionResultKind(outcome)}] ${outcome.description}"
+        if (outcome.completed) repository.complete(result, now.toLocalDate().toString(), System.currentTimeMillis(), protectionSummary(outcome))
+        else repository.record(result, summary = protectionSummary(outcome))
         s = repository.settings.first()
         if (outcome.completed) {
             setMonitoring(s.repeatAllowed)
@@ -280,16 +281,18 @@ class ProtectionService : AccessibilityService() {
                 selected.pauseMedia && (!hasMediaAccess(this@ProtectionService) || !GuardianRuntime.mediaConnected.value) -> "미디어 접근 권한/연결 필요"
                 else -> interruptionReason()
             }
+            var summary: String? = null
             val result = if (reason != null) "[수동 보류] $reason" else try {
                 val outcome = performProtection(selected)
+                summary = protectionSummary(outcome)
                 if (outcome.deferred != null) "[수동 보류] ${outcome.description}"
-                else "[수동 ${if (outcome.completed) "완료" else "실패/부분 실행"}] ${outcome.description}"
+                else "[수동 ${protectionResultKind(outcome)}] ${outcome.description}"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 "[수동 오류] ${e.javaClass.simpleName}"
             }
-            repository.record(result)
+            repository.record(result, summary = summary)
             result
         }
     }.await()

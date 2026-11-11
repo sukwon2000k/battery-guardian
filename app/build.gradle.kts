@@ -13,8 +13,9 @@ android {
         applicationId = "com.sukwon.batteryguardian"
         minSdk = 28
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.2.0"
+        // 밤 풍경은 정적으로 유지하고 OFF 화면은 1.2.5 디자인으로 복원한다.
+        versionCode = 12
+        versionName = "1.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -22,8 +23,9 @@ android {
     buildTypes {
         release {
             optimization {
+                // 패키지별 실험 설정(packageScope) 없이 앱 전체에 일반 R8을 적용한다.
+                // 사용하지 않는 코드·리소스를 줄인다. 최종 release 설치본의 동작 검증은 필수다.
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
         }
     }

@@ -6,6 +6,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import org.json.JSONArray
+import org.json.JSONObject
 
 // Context 확장으로 저장소를 한 번만 생성한다. UI와 서비스가 같은 파일을 사용한다.
 private val Context.guardianDataStore by preferencesDataStore("guardian")
@@ -14,6 +16,7 @@ private val Context.guardianDataStore by preferencesDataStore("guardian")
 class SettingsRepository(context: Context) {
     private val store = context.applicationContext.guardianDataStore
     private object Keys {
+        val history = stringPreferencesKey("protection_history_v1")
         val enabled = booleanPreferencesKey("enabled")
         val start = intPreferencesKey("start")
         val end = intPreferencesKey("end")
@@ -47,6 +50,40 @@ class SettingsRepository(context: Context) {
             p[Keys.deferredKey] ?: "", p[Keys.vibrationTime] ?: 0L
         )
     }
+    /** 최근 30개를 최신순으로 제공한다. 과거 버전의 마지막 결과는 UI 상세에서 확인할 수 있다. */
+    val history = store.data.catch { error ->
+        if (error is IOException) emit(emptyPreferences()) else throw error
+    }.map { readHistory(it[Keys.history]) }
+
+    /** 잘못된 개별 항목은 건너뛴다. 기록 손상이 설정이나 자동 보호를 중단시키지 않게 한다. */
+    private fun readHistory(raw: String?): List<ProtectionHistoryEntry> {
+        val array = runCatching { JSONArray(raw ?: "[]") }.getOrElse { return emptyList() }
+        return (0 until minOf(array.length(), 30)).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            ProtectionHistoryEntry(item.optLong("at"), item.optString("kind"),
+                item.optString("summary"), item.optString("detail"))
+        }
+    }
+
+    /** 설정 변경과 같은 DataStore 트랜잭션 안에서 기록을 추가하고 오래된 항목을 버린다. */
+    private fun appendHistory(p: MutablePreferences, kind: String, summary: String, detail: String,
+                              atMillis: Long = System.currentTimeMillis()) {
+        val entries = listOf(ProtectionHistoryEntry(atMillis, kind, summary.take(300), detail.take(2000))) +
+            readHistory(p[Keys.history])
+        val array = JSONArray()
+        entries.take(30).forEach { entry ->
+            array.put(JSONObject().put("at", entry.atMillis).put("kind", entry.kind)
+                .put("summary", entry.summary).put("detail", entry.detail))
+        }
+        p[Keys.history] = array.toString()
+    }
+
+    /** 표시용 기록만 삭제한다. 하루 한 번 완료 판정과 실패 시도 제한을 초기화하지 않는다. */
+    suspend fun clearHistory() { store.edit { p ->
+        p.remove(Keys.history)
+        p[Keys.result] = "아직 실행 기록이 없어요"
+    } }
+
     /** 시간 범위와 24시간 여부를 한 번에 저장해 중간 상태로 실행되는 것을 피한다. */
     suspend fun setSchedule(allDay: Boolean, start: Int, end: Int) {
         require(start in 0..1439 && end in 0..1439 && (allDay || start != end))
@@ -78,8 +115,9 @@ class SettingsRepository(context: Context) {
         store.edit { if (it[Keys.repeatAllowed] == true && it[Keys.repeatArmed] == false) it[Keys.repeatArmed] = true }
     }
     /** 선택한 동작이 완료된 뒤에만 기록한다. 다음 반복 회차의 실패 제한은 여기서 새로 시작한다. */
-    suspend fun complete(result: String, day: String, nowMillis: Long) {
+    suspend fun complete(result: String, day: String, nowMillis: Long, summary: String = "선택한 보호 동작 완료") {
         store.edit { p ->
+            appendHistory(p, "자동 완료", summary, result, nowMillis)
             p[Keys.result] = result; p[Keys.window] = day; p[Keys.successTime] = nowMillis
             p[Keys.repeatArmed] = false
             p.remove(Keys.attemptWindow); p.remove(Keys.attempts); p.remove(Keys.attemptTime)
@@ -97,6 +135,9 @@ class SettingsRepository(context: Context) {
         store.edit { p ->
             notify = DeferralFeedbackPolicy.shouldVibrate(p[Keys.deferredKey] ?: "", reason.key,
                 p[Keys.vibrationTime] ?: 0L, nowMillis)
+            // 같은 보류가 계속되는 동안은 한 건만 남겨 기록과 저장 작업을 줄인다.
+            if (p[Keys.deferredKey] != reason.key)
+                appendHistory(p, "자동 보류", reason.message, "[자동 보류] ${reason.message}", nowMillis)
             p[Keys.deferredKey] = reason.key
             p[Keys.result] = "[자동 보류] ${reason.message}"
             if (notify) p[Keys.vibrationTime] = nowMillis
@@ -141,8 +182,15 @@ class SettingsRepository(context: Context) {
     }
 
     /** window 비어 있으면 수동 테스트 기록만 남기고 자동 실행 이력은 바꾸지 않는다. */
-    suspend fun record(result: String, window: String = "") {
+    suspend fun record(result: String, window: String = "", summary: String? = null) {
         store.edit { p ->
+            val kind = result.substringAfter("[", "기록").substringBefore("]").take(30)
+            val readable = summary ?: when {
+                "보류" in kind -> result.substringAfter("]", result).trim()
+                "오류" in kind -> "보호 중 오류 발생 · 상세 확인 필요"
+                else -> "보호 실행 결과 · 상세 확인 필요"
+            }
+            appendHistory(p, kind, readable, result)
             p[Keys.result] = result
             if (window.isNotBlank()) p[Keys.window] = window
         }

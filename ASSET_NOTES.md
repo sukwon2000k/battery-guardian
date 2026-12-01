@@ -1,14 +1,17 @@
-# 양 그림과 배경 구현
+# 양 그림과 배경 — 1.3.1
 
-기존 sheep_resting.png를 참고 이미지로 사용해 내장 이미지 생성 기능으로
-sheep_grazing_parts.png를 만들었습니다. 기존 sheep_sleeping.png는 수정하지 않았습니다.
+- OFF: 기존 sheep_resting.png와 아이보리 배경.
+- ON: 기존 sheep_sleeping.png와 GuardianMeadow.kt의 정적인 밤하늘·별·풀밭.
+- 배경 프레임 반복과 움직임 설정은 제거했습니다.
+- sheep_grazing_parts.png는 1.3.0 실험 리소스이며 현재 화면에서 사용하지 않습니다.
 
-생성 요청 요약: 기존 크림색 털·복숭아색 얼굴·거친 갈색 색연필 윤곽과 종이 질감을 유지하고,
-투명 배경에 서 있는 양 몸통과 아래를 향한 머리를 서로 떨어진 두 부품으로 제작.
-문자·배경·그림자를 추가하지 않음.
+## 스토어 이미지
 
-파일: app/src/main/res/drawable-nodpi/sheep_grazing_parts.png
-몸통 원본 영역: (80,140)~(890,760)
-머리 원본 영역: (1097,172)~(1721,664)
-원본 크기: 1774×887, RGBA. 이 영역을 GuardianMeadow.kt에서 독립적으로 그립니다.
-하늘·언덕·별·별똥별·풀은 Compose Canvas 코드로 그립니다.
+| 파일 | 규격 | 용도 |
+| --- | --- | --- |
+| assets/play-store/app-icon-512.png | 512×512, RGBA PNG | 스토어 앱 아이콘 |
+| assets/play-store/feature-graphic-1024x500.png | 1024×500, RGB PNG | 스토어 그래픽 이미지 |
+
+기존 양 그림을 참고하여 AI로 제작했습니다. 해당 스토어 애셋에 AI 생성·수정 라벨을 지정합니다.
+스크린샷은 실제 앱 화면을 직접 촬영합니다.
+스토어 이미지는 앱의 런처 리소스와 별개입니다.

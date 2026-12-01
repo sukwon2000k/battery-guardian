@@ -15,3 +15,15 @@
 local.properties
 # Android Studio 개인 설정 제외
 .idea/
+
+# 서명 키·비밀번호와 로컬 빌드 산출물은 저장소에 추가하지 않는다.
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+.env
+.env.*
+**/build/
+/app/release/
+*.apk
+*.aab

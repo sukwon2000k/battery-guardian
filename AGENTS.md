@@ -15,3 +15,5 @@ Android Studio에서 디버그 빌드 후 `TESTING.md`를 확인한다.
 ## 사용 안내 관리
 
 README.md의 사용 순서, AI 활용 및 밤 11시부터 아침 7시까지 20%를 남기려면 항목을 실제 동작과 맞춘다. 원본 화면은 공개 developer-portfolio 저장소의 screens 경로를 사용한다.
+
+Google Play 내부 테스트, 기기별 실사용, 자동화 테스트 기록은 각각 검증한 버전과 범위를 명시한다.

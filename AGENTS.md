@@ -11,3 +11,7 @@
 Android Studio에서 저장소 루트를 열어 Gradle 동기화 후 실제 기기에서 실행합니다. 테스트 순서는 [기기 검증 안내](TESTING.md)에서 볼 수 있습니다.
 
 Android Studio에서 디버그 빌드 후 `TESTING.md`를 확인한다.
+
+## 사용 안내 관리
+
+README.md의 사용 순서, AI 활용 및 밤 11시부터 아침 7시까지 20%를 남기려면 항목을 실제 동작과 맞춘다. 원본 화면은 공개 developer-portfolio 저장소의 screens 경로를 사용한다.
